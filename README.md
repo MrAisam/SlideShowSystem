@@ -1,99 +1,134 @@
-# Guest Photo Slideshow
+# Visitor Photo Slideshow
 
-Guests scan a QR code at the entrance, enter their phone number, name and a selfie, and the photo appears on the screens in the house. An admin panel lets the owner control it. This repo now covers the guest flow, the TV player and the admin panel.
+A web app for a house with many visitors. Each guest scans a QR code at the entrance, enters their phone number, name and a selfie, and the photo appears on a display (a TV or a computer screen) straight away. New arrivals are shown first and marked "Just arrived". After that, the display keeps rotating through photos of past visitors, including a returning guest's earlier photos.
 
-## Quick start
+The owner gets an admin panel to hide or delete photos, pause the show, change timings, rotate the QR code and erase a guest's data, without needing a developer.
 
-Requires Node 20+ and pnpm 9.
+> **Deployed link:** none. The app was built and tested locally, and tested from a real phone through a Cloudflare quick tunnel. See [Known limitations](#known-limitations).
+
+## Features
+
+- **Guest flow (mobile web):** phone number, name (prefilled for returning guests), selfie via the front camera, preview with retake, success screen.
+- **Live display (`/player`):** photo centred over a blurred copy of itself, crossfade, name caption, "Just arrived" badge, pushed live over Server-Sent Events.
+- **Returning visitors:** identified by phone number (normalized to E.164). Their earlier photos stay in the rotation.
+- **Admin panel (`/admin`):** dashboard (which screens are online and what each shows, Pause/Resume), photo grid with filters and bulk actions, guest list (rename, block, erase), settings, entrance QR code (view, print, rotate), password change.
+- **Privacy and safety:** consent checkbox on first visit, EXIF/GPS stripped, originals never stored, rotating QR token, rate limits, file validation by magic bytes.
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Language | TypeScript 5.9 (strict) everywhere |
+| Repo | pnpm workspaces monorepo |
+| Server | Node.js 20+, Fastify 5 |
+| Database | SQLite (WAL) via better-sqlite3 + Drizzle ORM |
+| Images | sharp (+ optional heic-convert) |
+| Validation | zod (schemas shared between server and clients) |
+| Guest + admin UI | React 19, Vite, Tailwind CSS v4 |
+| Player | framework-free TypeScript + Vite |
+| Live updates | Server-Sent Events with 30 s polling fallback |
+| Tests | Vitest (server) |
+
+Reasons for each choice are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Repository layout
+
+```
+apps/server   Fastify API, image pipeline, SQLite, SSE, static media
+apps/web      React app: guest flow at "/" and admin at "/admin"
+apps/player   Plain TypeScript slideshow page for the display
+packages/shared   Types, zod schemas and constants used by all apps
+```
+
+## Setup and run
+
+**Requirements:** Node.js 20 or newer, pnpm 9.
 
 ```bash
 pnpm install
 cp .env.example apps/server/.env        # Windows: copy .env.example apps\server\.env
-pnpm dev                                # starts the API, the guest/admin site and the player
+pnpm dev
 ```
 
-| What                              | Address                                   |
-| --------------------------------- | ----------------------------------------- |
-| Guest flow (what a QR scan opens) | `http://localhost:5173/?t=dev-token-1234` |
-| Admin panel                       | `http://localhost:5173/admin`             |
-| TV player                         | `http://localhost:5174/?tv=living-room`   |
-
-- **Admin, first visit:** you are asked to create the admin password. After that it is a normal sign-in.
-- **Player:** open it in a browser window and press **F** (or double-click) for fullscreen. Use a different `tv=` name per window (`?tv=kitchen`) to simulate several TVs. Each appears on the admin dashboard.
-- **Real QR code:** Admin > **QR code** shows the code, lets you print or download it, and rotates it. Until then `dev-token-1234` works (development only).
-
-### Updating an existing copy
-
-Copy the new files over your folder (keep `node_modules`), then:
+If `pnpm install` fails while building native modules (`better-sqlite3`, `sharp`):
 
 ```bash
 pnpm install --ignore-scripts
-node -e "const D=require('./node_modules/.pnpm/better-sqlite3@13.0.3/node_modules/better-sqlite3');new D(':memory:');console.log('sqlite ok')"
+pnpm rebuild better-sqlite3
 ```
 
-### Testing the guest flow on a phone
+`pnpm dev` starts three things:
 
-The camera needs HTTPS. Run a tunnel to the web app and open the printed link with `/?t=dev-token-1234` on your phone:
+| What | URL |
+|---|---|
+| API | http://localhost:3000 |
+| Guest app | http://localhost:5173/?t=dev-token-1234 |
+| Admin panel | http://localhost:5173/admin (first visit asks you to create the admin password) |
+| Display (player) | http://localhost:5174/?tv=living-room (press `F` or double-click for fullscreen) |
+
+Open extra player windows with other `tv=` names (for example `?tv=hall`) to simulate more screens.
+
+### Demo in 2 minutes
+
+1. Open the player in one window and go fullscreen. It shows the welcome message.
+2. Open the guest link, enter a phone number and name, take a photo, submit.
+3. The photo appears on the player within a moment with a "Just arrived" badge.
+4. In the admin panel hide the photo (it disappears from the player), then show it again.
+5. Try **Pause**, **QR rotate** (old link stops working) and **Erase guest**.
+
+### Testing from a real phone
+
+The camera needs HTTPS, so use a Cloudflare quick tunnel:
 
 ```bash
 cloudflared tunnel --url http://localhost:5173
 ```
 
-To print a real QR for that address: open Admin > QR code on your laptop, paste the tunnel address into **Guest site address**, and scan the code.
+Open the printed `https://...` address on the phone and add `/?t=dev-token-1234`. For a real QR code, open Admin, then the QR tab, paste the tunnel address into "Guest site address" and print the code.
 
-## How it fits together
+### Scripts
 
-```
-apps/server     Fastify API, sharp image pipeline, SQLite (Drizzle), sessions, SSE
-apps/web        React + Vite + Tailwind: guest flow (/) and admin panel (/admin)
-apps/player     Framework-free TypeScript slideshow page for the TVs (3 kB gzipped)
-packages/shared Types, zod schemas, settings defaults, phone normalisation
-```
+| Command | Purpose |
+|---|---|
+| `pnpm test` | server tests (Vitest) |
+| `pnpm typecheck` | TypeScript check on all packages |
+| `pnpm lint` | ESLint |
+| `pnpm format` | Prettier |
+| `pnpm build` | production build of web and player |
 
-**Live updates:** the server pushes events (`new-photo`, `playlist-changed`, `settings-changed`, `reload`) to every player over SSE. Players also re-fetch every 30 s as a safety net.
+### Environment variables
 
-### Player behaviour
+Copy `.env.example` to `apps/server/.env`. All values in the example are placeholders. In production the server refuses to start with the default `TOKEN_PEPPER`.
 
-- Photo centred over a blurred, darkened copy of itself, so portrait selfies fill a landscape screen. Crossfade is opacity only.
-- A new arrival is shown **next** (within one slide) with a "Just arrived" badge, and keeps a share of airtime for `featured_minutes`. Earlier guests shuffle with no repeats until everyone has been shown.
-- Preloads the next two images, keeps at most 5 in memory, and drops images that fail to load.
-- Caption stays inside a 5% safe area, alternates sides, and the photo drifts slowly (burn-in protection).
-- **Paused** or nothing to show: welcome message. **Quiet hours**: black screen, using the screen's own clock.
-- Offline: keeps looping the last playlist and shows a small amber dot. Reloads itself nightly at 04:00 and if the slideshow stalls for 3 minutes. Sends a heartbeat so the dashboard shows each screen's status and current photo.
+| Variable | Default | Meaning |
+|---|---|---|
+| `NODE_ENV` | development | set `production` when deployed |
+| `HOST`, `PORT` | , 3000 | server bind address and port |
+| `DATABASE_PATH` | ./data/app.db | SQLite file |
+| `MEDIA_DIR` | ./data/media | processed photos |
+| `APP_TIMEZONE` | Asia/Kolkata | decides what counts as "today" |
+| `TOKEN_PEPPER` | placeholder | secret used to hash QR tokens (min 16 chars) |
+| `PUBLIC_URL` | | printed by the token script |
+| `DEV_TOKEN` | dev-token-1234 | always-valid token, development only |
+| `MAX_UPLOAD_MB` | 15 | upload size limit |
+| `TRUST_PROXY` | false | set true behind a reverse proxy or tunnel |
+| `RATE_LIMIT_ENABLED` | true | turn rate limits off only for debugging |
 
-### Admin panel
+## Documentation
 
-Dashboard (live/pause switch, approve-first switch, today's numbers, screen status with remote reload), Photos (today / all / pending / hidden, search, bulk actions), Guests (rename, block, erase all data), Settings, QR code, Account (change password).
+- [ARCHITECTURE.md](ARCHITECTURE.md): stack reasons, data model, diagrams, privacy and concurrency design
+- [ASSUMPTIONS.md](ASSUMPTIONS.md): every gap in the brief and how I filled it
+- [AI_LOG.md](AI_LOG.md): key AI interactions and the mistakes the AI made
+- [TESTING.md](TESTING.md): automated tests, results, and manual test plan
 
-## Decisions
+## Known limitations
 
-| Question                  | Decision                                                                                            |
-| ------------------------- | --------------------------------------------------------------------------------------------------- |
-| Several photos in one day | Add, up to 3 per guest per day                                                                      |
-| Moderation                | Auto-show, with quick hide (switchable to approve-first)                                            |
-| Phone verification        | None (trust-based)                                                                                  |
-| Pause                     | Hides all guest photos and shows the welcome message                                                |
-| Password hashing          | **scrypt** (built into Node) instead of argon2, so there is no native package to compile on Windows |
-| Deleting a photo          | Also removes its visit, which frees that guest's daily quota                                        |
+Stated honestly; details and reasoning are in ASSUMPTIONS.md and ARCHITECTURE.md.
 
-## Security notes
-
-- Admin sessions use an httpOnly, SameSite=Strict cookie holding a random value (only its hash is stored). Every write also needs an `x-requested-with: admin` header. Login and setup are limited to 5 attempts a minute.
-- **First-run setup is open until the first password is created.** Create it before exposing the app.
-- **In production, expose only the guest paths through the tunnel** (`/`, `/api/entry`, `/api/guest`, `/api/visits`, and the site's static files). Keep `/admin`, `/api/admin` and `/api/player` on the local network or behind Cloudflare Access, since the playlist includes guests' names.
-- `DEV_TOKEN` is ignored when `NODE_ENV=production`, and the server refuses to start in production with the default `TOKEN_PEPPER`.
-
-## Scripts
-
-```bash
-pnpm test        # Vitest: image pipeline, guest API, admin API, player API (44 tests)
-pnpm typecheck
-pnpm lint
-pnpm format
-```
-
-## Still to do
-
-- Retention job that deletes photos older than `retention_days` (the setting exists, the cleanup does not).
-- Backups, systemd services and a permanent tunnel (see `deploy/`).
-- Packaging the player as a webOS app, if real LG panels are ever used.
+- **Not deployed.** Development servers only. `pnpm build` works for web and player, but serving the built files from Fastify or a reverse proxy is not set up.
+- **Returning visitor's earlier photos** play as part of the general rotation, not as a dedicated replay right after their new upload.
+- **No OTP.** Anyone who knows a phone number could upload under it. Mitigated by the QR token, rate limits and first-name-only lookup.
+- **Retention cleanup job is not built.** The `retention_days` setting exists but nothing deletes old photos yet.
+- **Concurrency:** single server process, no upload queue; two first-time submissions with the same new phone number at the same instant may return a 500 instead of a friendly error.
+- **Player and playlist endpoints are unauthenticated** (they are meant for a trusted local network). Do not expose them publicly.
+- **HEIC upload** code path exists but has not been tested with a real HEIC file.
